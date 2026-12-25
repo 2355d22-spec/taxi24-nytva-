@@ -216,6 +216,7 @@ public class MainActivity extends Activity {
         if("AUTH_REQUIRED".equals(error)||"INVALID_TOKEN".equals(error)||"ACCOUNT_NOT_FOUND".equals(error))return "Сессия завершена. Перезапустите приложение и войдите по SMS.";
         if("SMS_PROVIDER_NOT_CONFIGURED".equals(error))return "На сервере не задан ключ SMS.RU (SMS_RU_API_ID).";
         if("OTP_RESEND_TOO_SOON".equals(error))return "Повторно запросить код можно через 60 секунд.";
+        if("OTP_HOURLY_LIMIT".equals(error))return "Для этого номера достигнут лимит: не более 5 SMS в час. Попробуйте позже.";
         if("OTP_INVALID".equals(error))return "Неверный код. Проверьте SMS и попробуйте ещё раз.";
         if("OTP_EXPIRED_OR_NOT_FOUND".equals(error))return "Код истёк. Запросите новый SMS-код.";
         if("DRIVER_NOT_REGISTERED".equals(error))return "Водительский аккаунт ещё не создан администратором.";
