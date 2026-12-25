@@ -166,6 +166,23 @@ paths:
       responses:
         '200': { description: Order assigned to this driver }
         '409': { description: Offer expired or already claimed }
+  /driver/orders/{orderId}/status:
+    post:
+      summary: Advance a ride through its server-validated lifecycle
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [DRIVER_ARRIVED, IN_PROGRESS, COMPLETED] }
+      responses:
+        '200': { description: Status advanced }
+        '409': { description: Invalid state transition or caller is not the assigned driver }
   /driver/orders/{orderId}/payment:
     post:
       summary: Driver confirms payment received
