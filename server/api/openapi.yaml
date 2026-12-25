@@ -1,0 +1,269 @@
+openapi: 3.1.0
+info:
+  title: Такси 24/7 Нытва API
+  version: 0.1.0
+  description: |
+    Initial contract for the passenger and driver apps.
+    All endpoints require TLS in deployed environments. Access tokens are short-lived;
+    refresh tokens must be rotated and stored securely. OTP delivery is provided by
+    a configured SMS provider and is not implemented by this contract.
+servers:
+  - url: https://api.example.invalid/v1
+    description: Placeholder; replace with the deployed API host.
+security:
+  - bearerAuth: []
+paths:
+  /auth/otp/request:
+    post:
+      security: []
+      summary: Request a one-time phone verification code
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone]
+              properties:
+                phone: { type: string, description: E.164 phone number, example: "+79991234567" }
+      responses:
+        '202': { description: Request accepted; response must not reveal whether the phone is registered }
+        '429': { description: Rate limit reached }
+  /auth/otp/verify:
+    post:
+      security: []
+      summary: Verify OTP and issue tokens
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone, code]
+              properties:
+                phone: { type: string }
+                code: { type: string, minLength: 4, maxLength: 8 }
+      responses:
+        '200':
+          description: Authenticated
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accessToken, refreshToken, user]
+                properties:
+                  accessToken: { type: string }
+                  refreshToken: { type: string }
+                  user: { $ref: '#/components/schemas/User' }
+        '400': { description: Invalid or expired code }
+  /me:
+    get:
+      summary: Get current account
+      responses:
+        '200':
+          description: Current user
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+  /orders:
+    post:
+      summary: Create a ride request
+      description: |
+        A route-specific quote must be calculated by the server. The known fixed
+        route Nytva–Sergino is 1000 RUB. Do not accept a client-supplied price.
+        Preorders require scheduledFor. The server dispatches eligible drivers.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pickupAddress, destinationAddress, timing, paymentMethod]
+              properties:
+                pickupAddress: { type: string, minLength: 3, maxLength: 500 }
+                destinationAddress: { type: string, minLength: 3, maxLength: 500 }
+                timing: { type: string, enum: [NOW, PREORDER] }
+                scheduledFor: { type: string, format: date-time }
+                paymentMethod: { type: string, enum: [CASH, SBP] }
+      responses:
+        '201':
+          description: Order created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Order' }
+        '400': { description: Invalid route or schedule }
+        '403': { description: Account is temporarily restricted }
+  /orders/{orderId}:
+    get:
+      summary: Get order status
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      responses:
+        '200':
+          description: Order
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Order' }
+        '404': { description: Not found or not accessible }
+  /orders/{orderId}/cancel:
+    post:
+      summary: Cancel an order
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: { type: string, maxLength: 500 }
+      responses:
+        '200': { description: Cancellation accepted }
+        '409': { description: Order can no longer be cancelled in this state }
+  /driver/status:
+    put:
+      summary: Update driver's on-line and do-not-disturb state
+      description: doNotDisturb=true is valid only when isOnLine=true.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [isOnLine, doNotDisturb]
+              properties:
+                isOnLine: { type: boolean }
+                doNotDisturb: { type: boolean }
+      responses:
+        '200': { description: State updated }
+        '400': { description: Invalid state combination }
+  /driver/offers:
+    get:
+      summary: List active offers for the authenticated driver
+      responses:
+        '200':
+          description: Active offers
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  offers:
+                    type: array
+                    items: { $ref: '#/components/schemas/OrderOffer' }
+  /driver/offers/{offerId}/accept:
+    post:
+      summary: Accept an offer
+      description: |
+        Server must atomically transition the order from SEARCHING to ASSIGNED.
+        An offer expires 20 seconds after it was created. If another driver has
+        already accepted, return 409; never assign the same order twice.
+      parameters:
+        - name: offerId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Order assigned to this driver }
+        '409': { description: Offer expired or already claimed }
+  /driver/orders/{orderId}/payment:
+    post:
+      summary: Driver confirms payment received
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [method, amountRub]
+              properties:
+                method: { type: string, enum: [CASH, SBP] }
+                amountRub: { type: integer, minimum: 0 }
+      responses:
+        '200': { description: Payment confirmation recorded }
+        '409': { description: Payment method or order state mismatch }
+  /orders/{orderId}/messages:
+    get:
+      summary: Read messages for an order
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      responses:
+        '200': { description: Messages visible only to the passenger and assigned driver }
+    post:
+      summary: Send message in an order chat
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [body]
+              properties:
+                body: { type: string, minLength: 1, maxLength: 4000 }
+      responses:
+        '201': { description: Message created }
+        '403': { description: Caller is not a participant in this ride }
+  /driver/me/statistics:
+    get:
+      summary: Driver earnings summary
+      parameters:
+        - name: from
+          in: query
+          required: true
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          required: true
+          schema: { type: string, format: date }
+      responses:
+        '200':
+          description: Totals grouped by payment method
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  totalRub: { type: integer }
+                  cashRub: { type: integer }
+                  sbpRub: { type: integer }
+                  completedRides: { type: integer }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    OrderId:
+      name: orderId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+  schemas:
+    User:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        displayName: { type: string }
+        role: { type: string, enum: [PASSENGER, DRIVER, ADMIN] }
+        rating: { type: number, minimum: 0, maximum: 5 }
+    Order:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        pickupAddress: { type: string }
+        destinationAddress: { type: string }
+        status: { type: string, enum: [SEARCHING, ASSIGNED, DRIVER_ARRIVED, IN_PROGRESS, COMPLETED, CANCELLED, EXPIRED] }
+        priceRub: { type: integer, nullable: true }
+        paymentMethod: { type: string, enum: [CASH, SBP] }
+        scheduledFor: { type: string, format: date-time, nullable: true }
+    OrderOffer:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        orderId: { type: string, format: uuid }
+        expiresAt: { type: string, format: date-time }
