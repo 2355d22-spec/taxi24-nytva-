@@ -22,6 +22,9 @@ services:
       DATABASE_URL: postgresql://taxi:${POSTGRES_PASSWORD:-change-me-local-only}@db:5432/taxi247
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in server/.env}
       CORS_ORIGINS: ${CORS_ORIGINS:-}
+      SMS_RU_API_ID: ${SMS_RU_API_ID:-}
+      SMS_RU_SENDER: ${SMS_RU_SENDER:-}
+      OTP_PEPPER: ${OTP_PEPPER:-}
     ports:
       - "8080:8080"
     depends_on:
