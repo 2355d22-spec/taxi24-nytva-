@@ -16,7 +16,7 @@ import java.util.Date;
 import java.util.Locale;
 
 public class MainActivity extends Activity {
-    private LinearLayout root, content;
+    private LinearLayout root, content, offersContainer;
     private final int ink = Color.rgb(25,35,50), accent = Color.rgb(225,72,35);
     private ApiClient api;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -55,6 +55,7 @@ public class MainActivity extends Activity {
         settings.setOnClickListener(v->settings()); root.addView(settings);
         connection=label("",13); root.addView(connection); updateConnection();
         root.addView(label(BuildConfig.APP_ROLE.equals("PASSENGER")?"Приложение пассажира":"Приложение водителя",14));
+        if(api.token().isEmpty()) { authScreen(); return; }
         if(BuildConfig.APP_ROLE.equals("PASSENGER")) passenger(); else driver();
     }
     private void updateConnection() {
@@ -72,6 +73,43 @@ public class MainActivity extends Activity {
             .setView(box).setNegativeButton("Отмена",null)
             .setPositiveButton("Сохранить",(d,w)->{api.save(url.getText().toString(),token.getText().toString());updateConnection();})
             .show();
+    }
+    private void authScreen() {
+        root.addView(label("Вход по номеру телефона",21));
+        root.addView(label("Укажите российский номер. Мы отправим одноразовый код по SMS.",14));
+        EditText phone=field("+7 900 000-00-00"); root.addView(phone);
+        EditText otp=field("Код из SMS"); otp.setInputType(2); otp.setVisibility(View.GONE); root.addView(otp);
+        Button send=button("Получить код"); root.addView(send);
+        Button verify=button("Подтвердить и войти"); verify.setVisibility(View.GONE); root.addView(verify);
+        final String role=BuildConfig.APP_ROLE;
+        send.setOnClickListener(v->{
+            String number=phone.getText().toString().trim();
+            if(number.isEmpty()){info("Номер телефона","Введите номер телефона.");return;}
+            send.setEnabled(false);
+            api.request("POST","/v1/auth/otp/request",json("phone",number,"role",role),(c,r,e)->{
+                send.setEnabled(true);
+                if(e!=null){info("Не удалось отправить SMS",explain(e));return;}
+                otp.setVisibility(View.VISIBLE); verify.setVisibility(View.VISIBLE);
+                send.setText("Отправить код повторно через 60 секунд");
+                send.setEnabled(false);
+                handler.postDelayed(()->{if(!isFinishing()) {send.setText("Получить код");send.setEnabled(true);}},60000);
+                info("Код отправлен","Проверьте SMS на телефоне. Код действует 5 минут.");
+            });
+        });
+        verify.setOnClickListener(v->{
+            String number=phone.getText().toString().trim(), code=otp.getText().toString().trim();
+            if(code.length()!=6){info("Код","Введите шестизначный код из SMS.");return;}
+            verify.setEnabled(false);
+            api.request("POST","/v1/auth/otp/verify",json("phone",number,"role",role,"code",code),(c,r,e)->{
+                verify.setEnabled(true);
+                if(e!=null){info("Вход не выполнен",explain(e));return;}
+                String token=r.optString("token","");
+                if(token.isEmpty()){info("Ошибка входа","Сервер не вернул токен доступа.");return;}
+                api.save(api.baseUrl(),token);
+                info("Вход выполнен","Номер телефона подтверждён.");
+                recreate();
+            });
+        });
     }
     private void passenger() {
         root.addView(label("Заказать поездку",21));
@@ -112,6 +150,7 @@ public class MainActivity extends Activity {
         });
         doNotDisturb.setOnCheckedChangeListener((b,checked)->sendDriverStatus(line.isChecked(),checked,line,doNotDisturb));
         offersView=label("Активных предложений пока нет.",14); root.addView(offersView);
+        offersContainer=new LinearLayout(this); offersContainer.setOrientation(LinearLayout.VERTICAL); root.addView(offersContainer);
         Button refresh=button("Обновить предложения"); refresh.setOnClickListener(v->loadOffers()); root.addView(refresh);
         Button stats=button("Статистика за сегодня"); stats.setOnClickListener(v->loadStats()); root.addView(stats);
         Button chats=button("Чаты водителей"); chats.setOnClickListener(v->loadChats()); root.addView(chats);
@@ -139,7 +178,7 @@ public class MainActivity extends Activity {
                     if(error!=null)info("Заказ недоступен",explain(error));
                     else {activeOrderId=result.optString("id");info("Заказ принят","Заказ закреплён за вами.");loadOffers();}
                 }));
-                root.addView(accept);
+                offersContainer.addView(accept);
             }
             offersView.setText(text.toString());
         });
@@ -174,8 +213,13 @@ public class MainActivity extends Activity {
         });
     }
     private String explain(String error) {
-        if("AUTH_REQUIRED".equals(error)||"INVALID_TOKEN".equals(error))return "Проверьте токен доступа в настройках подключения.";
-        if("SMS_PROVIDER_NOT_CONFIGURED".equals(error))return "На сервере ещё не настроен SMS-провайдер.";
+        if("AUTH_REQUIRED".equals(error)||"INVALID_TOKEN".equals(error)||"ACCOUNT_NOT_FOUND".equals(error))return "Сессия завершена. Перезапустите приложение и войдите по SMS.";
+        if("SMS_PROVIDER_NOT_CONFIGURED".equals(error))return "На сервере не задан ключ SMS.RU (SMS_RU_API_ID).";
+        if("OTP_RESEND_TOO_SOON".equals(error))return "Повторно запросить код можно через 60 секунд.";
+        if("OTP_INVALID".equals(error))return "Неверный код. Проверьте SMS и попробуйте ещё раз.";
+        if("OTP_EXPIRED_OR_NOT_FOUND".equals(error))return "Код истёк. Запросите новый SMS-код.";
+        if("DRIVER_NOT_REGISTERED".equals(error))return "Водительский аккаунт ещё не создан администратором.";
+        if("SMS_DELIVERY_FAILED".equals(error)||"SMS_PROVIDER_UNAVAILABLE".equals(error))return "SMS-шлюз не принял сообщение. Проверьте настройки SMS.RU и баланс.";
         if("PASSENGER_ORDERING_RESTRICTED".equals(error))return "Оформление заказов временно ограничено.";
         return error;
     }
