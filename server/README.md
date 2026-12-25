@@ -18,6 +18,8 @@ The API validates HS256 access tokens with issuer `taxi247-nytva`. Expected clai
 ## Implemented in this increment
 
 - Health check and PostgreSQL connectivity.
+- Database-backed authentication checks on every protected request: current role is revalidated and blocked accounts are denied.
+- Driver profile read/update endpoints for display name and vehicle details.
 - Passenger order creation, server-side fixed price for Nytva → Sergino, and preorder validation.
 - Simultaneous 20-second offers to all eligible drivers.
 - Driver line / do-not-disturb state and active offers.
@@ -27,4 +29,4 @@ The API validates HS256 access tokens with issuer `taxi247-nytva`. Expected clai
 
 ## Not implemented yet
 
-SMS OTP delivery and token issuance, driver/admin account onboarding, lifecycle actions for arrival/start/completion, driver group/direct chat, admin dashboard and moderation/penalty workflows, push notifications, and deployment/monitoring/backups. Do not use for real passenger bookings or money collection until these are completed and security-reviewed.
+SMS OTP delivery and token issuance, driver/admin account onboarding, driver group/direct chat, admin dashboard and moderation/penalty workflows, push notifications, and deployment/monitoring/backups. Do not use for real passenger bookings or money collection until these are completed and security-reviewed.
