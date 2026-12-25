@@ -13,7 +13,7 @@ The database container applies SQL files from `db/migrations` only when its data
 
 ## SMS authentication setup
 
-The API uses SMS.RU `sms/send`. Configure `SMS_RU_API_ID` on the server (and `SMS_RU_SENDER` only if the sender name is approved). Apply `db/migrations/002_sms_auth.sql` after the initial schema. Set a separate random `OTP_PEPPER` where possible. The server normalizes Russian numbers to E.164, expires codes after 5 minutes, limits resend to once per 60 seconds and attempts to five, hashes codes, and issues a 30-day JWT after verification. New passenger accounts are created on first successful verification; driver accounts must be pre-created by an administrator. SMS delivery costs are charged by SMS.RU. Never commit credentials.
+The API uses SMS.RU `sms/send`. Configure `SMS_RU_API_ID` on the server (and `SMS_RU_SENDER` only if the sender name is approved). The migration is included in `docker-entrypoint-initdb.d` for a brand-new database volume. If your PostgreSQL volume already exists, apply it once with `docker compose exec -T db psql -U taxi -d taxi247 < db/migrations/002_sms_auth.sql`. Set a separate random `OTP_PEPPER` where possible. The server normalizes Russian numbers to E.164, expires codes after 5 minutes, limits resend to once per 60 seconds and attempts to five, hashes codes, and issues a 30-day JWT after verification. New passenger accounts are created on first successful verification; driver accounts must be pre-created by an administrator. SMS delivery costs are charged by SMS.RU. Never commit credentials.
 
 ## Authentication integration
 
