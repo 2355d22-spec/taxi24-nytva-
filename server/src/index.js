@@ -338,6 +338,131 @@ app.post('/v1/driver/orders/:orderId/payment', auth, requireRole('DRIVER'), asyn
   } finally { client.release(); }
 }));
 
+
+async function ensureGeneralDriverRoom(client) {
+  // Serialize room bootstrap so parallel first-time requests cannot create duplicates.
+  await client.query("SELECT pg_advisory_xact_lock(hashtext('taxi247-driver-general-room'))");
+  let result = await client.query("SELECT id FROM driver_chat_rooms WHERE room_type='GENERAL' ORDER BY created_at LIMIT 1");
+  let roomId = result.rows[0]?.id;
+  if (!roomId) {
+    result = await client.query("INSERT INTO driver_chat_rooms(room_type) VALUES ('GENERAL') RETURNING id");
+    roomId = result.rows[0].id;
+  }
+  await client.query(
+    `INSERT INTO driver_chat_members(room_id,driver_id)
+     SELECT $1,u.id FROM users u WHERE u.role='DRIVER' AND u.is_blocked=false
+     ON CONFLICT(room_id,driver_id) DO NOTHING`,
+    [roomId]
+  );
+  return roomId;
+}
+
+app.get('/v1/driver/chats', auth, requireRole('DRIVER'), asyncRoute(async (req, res) => {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const generalRoomId = await ensureGeneralDriverRoom(client);
+    await client.query(
+      'INSERT INTO driver_chat_members(room_id,driver_id) VALUES ($1,$2) ON CONFLICT DO NOTHING',
+      [generalRoomId, req.user.id]
+    );
+    const { rows } = await client.query(
+      `SELECT r.id,r.room_type AS "roomType",r.created_at AS "createdAt",
+        (SELECT u.display_name FROM driver_chat_members m JOIN users u ON u.id=m.driver_id
+         WHERE m.room_id=r.id AND m.driver_id<>$1 LIMIT 1) AS "otherDriverName",
+        (SELECT body FROM driver_chat_messages msg WHERE msg.room_id=r.id
+         ORDER BY msg.created_at DESC LIMIT 1) AS "lastMessage",
+        (SELECT created_at FROM driver_chat_messages msg WHERE msg.room_id=r.id
+         ORDER BY msg.created_at DESC LIMIT 1) AS "lastMessageAt"
+       FROM driver_chat_rooms r JOIN driver_chat_members mine ON mine.room_id=r.id
+       WHERE mine.driver_id=$1 ORDER BY COALESCE(
+         (SELECT MAX(created_at) FROM driver_chat_messages msg WHERE msg.room_id=r.id),r.created_at
+       ) DESC LIMIT 100`,
+      [req.user.id]
+    );
+    await client.query('COMMIT');
+    res.json({ chats: rows, generalRoomId });
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally { client.release(); }
+}));
+
+app.post('/v1/driver/chats/direct', auth, requireRole('DRIVER'), asyncRoute(async (req, res) => {
+  const otherDriverId = req.body?.driverId;
+  if (!validUuid(otherDriverId) || otherDriverId === req.user.id) return bad(res, 400, 'INVALID_DRIVER_ID');
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const other = await client.query(
+      "SELECT id FROM users WHERE id=$1 AND role='DRIVER' AND is_blocked=false",
+      [otherDriverId]
+    );
+    if (!other.rows[0]) {
+      await client.query('ROLLBACK');
+      return bad(res, 404, 'DRIVER_NOT_FOUND');
+    }
+    const pair = [req.user.id, otherDriverId].sort();
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`taxi247-driver-direct:${pair.join(':')}`]);
+    let room = await client.query(
+      `SELECT r.id FROM driver_chat_rooms r
+       JOIN driver_chat_members a ON a.room_id=r.id AND a.driver_id=$1
+       JOIN driver_chat_members b ON b.room_id=r.id AND b.driver_id=$2
+       WHERE r.room_type='DIRECT'
+         AND (SELECT count(*) FROM driver_chat_members x WHERE x.room_id=r.id)=2
+       LIMIT 1`,
+      pair
+    );
+    let roomId = room.rows[0]?.id;
+    if (!roomId) {
+      room = await client.query("INSERT INTO driver_chat_rooms(room_type) VALUES ('DIRECT') RETURNING id");
+      roomId = room.rows[0].id;
+      await client.query(
+        'INSERT INTO driver_chat_members(room_id,driver_id) VALUES ($1,$2),($1,$3)',
+        [roomId, pair[0], pair[1]]
+      );
+    }
+    await client.query('COMMIT');
+    res.status(201).json({ roomId, roomType: 'DIRECT' });
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally { client.release(); }
+}));
+
+app.get('/v1/driver/chats/:roomId/messages', auth, requireRole('DRIVER'), asyncRoute(async (req, res) => {
+  if (!validUuid(req.params.roomId)) return bad(res, 400, 'INVALID_CHAT_ID');
+  const membership = await pool.query(
+    'SELECT 1 FROM driver_chat_members WHERE room_id=$1 AND driver_id=$2',
+    [req.params.roomId, req.user.id]
+  );
+  if (!membership.rows[0]) return bad(res, 404, 'CHAT_NOT_FOUND');
+  const { rows } = await pool.query(
+    `SELECT m.id,m.sender_id AS "senderId",u.display_name AS "senderName",
+      m.body,m.created_at AS "createdAt"
+     FROM driver_chat_messages m JOIN users u ON u.id=m.sender_id
+     WHERE m.room_id=$1 ORDER BY m.created_at DESC LIMIT 200`,
+    [req.params.roomId]
+  );
+  res.json({ messages: rows.reverse() });
+}));
+
+app.post('/v1/driver/chats/:roomId/messages', auth, requireRole('DRIVER'), asyncRoute(async (req, res) => {
+  if (!validUuid(req.params.roomId)) return bad(res, 400, 'INVALID_CHAT_ID');
+  const body = String(req.body?.body || '').trim();
+  if (!body || body.length > 4000) return bad(res, 400, 'INVALID_MESSAGE');
+  const { rows } = await pool.query(
+    `INSERT INTO driver_chat_messages(room_id,sender_id,body)
+     SELECT $1,$2,$3 WHERE EXISTS(
+       SELECT 1 FROM driver_chat_members WHERE room_id=$1 AND driver_id=$2
+     )
+     RETURNING id,room_id AS "roomId",sender_id AS "senderId",body,created_at AS "createdAt"`,
+    [req.params.roomId, req.user.id, body]
+  );
+  if (!rows[0]) return bad(res, 404, 'CHAT_NOT_FOUND');
+  res.status(201).json(rows[0]);
+}));
+
 app.get('/v1/driver/me/statistics', auth, requireRole('DRIVER'), asyncRoute(async (req, res) => {
   const from = req.query.from;
   const to = req.query.to;
