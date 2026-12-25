@@ -137,6 +137,34 @@ paths:
       responses:
         '200': { description: State updated }
         '400': { description: Invalid state combination }
+  /driver/profile:
+    get:
+      summary: Get the authenticated driver's profile and vehicle details
+      responses:
+        '200':
+          description: Driver profile
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DriverProfile' }
+    put:
+      summary: Update driver name and vehicle details
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [displayName, carMake, carModel, carColor, carPlate]
+              properties:
+                displayName: { type: string, maxLength: 100 }
+                carMake: { type: string, maxLength: 80 }
+                carModel: { type: string, maxLength: 80 }
+                carColor: { type: string, maxLength: 50 }
+                carPlate: { type: string, maxLength: 20 }
+                carPhotoUrl: { type: string, format: uri, maxLength: 1000, nullable: true }
+      responses:
+        '200': { description: Profile updated }
+        '400': { description: Invalid profile fields }
   /driver/offers:
     get:
       summary: List active offers for the authenticated driver
@@ -278,6 +306,15 @@ components:
         priceRub: { type: integer, nullable: true }
         paymentMethod: { type: string, enum: [CASH, SBP] }
         scheduledFor: { type: string, format: date-time, nullable: true }
+    DriverProfile:
+      type: object
+      properties:
+        displayName: { type: string }
+        carMake: { type: string }
+        carModel: { type: string }
+        carColor: { type: string }
+        carPlate: { type: string }
+        carPhotoUrl: { type: string, format: uri, nullable: true }
     OrderOffer:
       type: object
       properties:
