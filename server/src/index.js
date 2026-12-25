@@ -125,30 +125,39 @@ app.post('/v1/auth/otp/request', asyncRoute(async (req, res) => {
   if (existing.rows[0]?.is_blocked) return bad(res, 403, 'ACCOUNT_BLOCKED');
   if (existing.rows[0] && existing.rows[0].role !== role) return bad(res, 403, 'ACCOUNT_ROLE_MISMATCH');
   if (!existing.rows[0] && role === 'DRIVER') return bad(res, 404, 'DRIVER_NOT_REGISTERED');
-  const recent = await pool.query(
-    'SELECT created_at FROM auth_otp_challenges WHERE phone_e164=$1 ORDER BY created_at DESC LIMIT 1', [phone]
-  );
-  if (recent.rows[0] && Date.now() - new Date(recent.rows[0].created_at).getTime() < 60000) {
-    return bad(res, 429, 'OTP_RESEND_TOO_SOON');
-  }
-  const hourly = await pool.query(
-    "SELECT count(*)::int AS count FROM auth_otp_challenges WHERE phone_e164=$1 AND created_at > now() - interval '1 hour'",
-    [phone]
-  );
-  if (hourly.rows[0].count >= 5) return bad(res, 429, 'OTP_HOURLY_LIMIT');
   const code = String(randomInt(100000, 1000000));
   const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    // Serialize OTP requests per phone so parallel requests cannot bypass
+    // the 60-second resend delay or the five-per-hour cap.
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [phone]);
+    const recent = await client.query(
+      'SELECT created_at FROM auth_otp_challenges WHERE phone_e164=$1 ORDER BY created_at DESC LIMIT 1', [phone]
+    );
+    if (recent.rows[0] && Date.now() - new Date(recent.rows[0].created_at).getTime() < 60000) {
+      await client.query('ROLLBACK');
+      return bad(res, 429, 'OTP_RESEND_TOO_SOON');
+    }
+    const hourly = await client.query(
+      "SELECT count(*)::int AS count FROM auth_otp_challenges WHERE phone_e164=$1 AND created_at > now() - interval '1 hour'",
+      [phone]
+    );
+    if (hourly.rows[0].count >= 5) {
+      await client.query('ROLLBACK');
+      return bad(res, 429, 'OTP_HOURLY_LIMIT');
+    }
     await client.query('UPDATE auth_otp_challenges SET consumed_at=COALESCE(consumed_at,now()) WHERE phone_e164=$1 AND consumed_at IS NULL', [phone]);
     await client.query(
       'INSERT INTO auth_otp_challenges(phone_e164,code_hash,expires_at) VALUES($1,$2,$3)',
       [phone, otpDigest(phone, code), expiresAt]
     );
     await client.query('COMMIT');
-  } catch (error) { await client.query('ROLLBACK'); throw error; }
-  finally { client.release(); }
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally { client.release(); }
   try {
     await sendSmsRu(phone, 'Код входа в Такси 24/7 Нытва: ' + code + '. Действует 5 минут. Никому не сообщайте код.');
   } catch (error) {
