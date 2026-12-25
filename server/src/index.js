@@ -169,6 +169,48 @@ app.put('/v1/driver/status', auth, requireRole('DRIVER'), asyncRoute(async (req,
   res.json({ isOnLine: rows[0].is_on_line, doNotDisturb: rows[0].do_not_disturb });
 }));
 
+app.get('/v1/driver/profile', auth, requireRole('DRIVER'), asyncRoute(async (req, res) => {
+  const { rows } = await pool.query(
+    `SELECT u.display_name AS "displayName", dp.car_make AS "carMake",
+      dp.car_model AS "carModel", dp.car_color AS "carColor",
+      dp.car_plate AS "carPlate", dp.car_photo_url AS "carPhotoUrl"
+     FROM users u LEFT JOIN driver_profiles dp ON dp.user_id=u.id WHERE u.id=$1`,
+    [req.user.id]
+  );
+  if (!rows[0]) return bad(res, 404, 'DRIVER_NOT_FOUND');
+  res.json(rows[0]);
+}));
+
+app.put('/v1/driver/profile', auth, requireRole('DRIVER'), asyncRoute(async (req, res) => {
+  const { displayName, carMake, carModel, carColor, carPlate, carPhotoUrl } = req.body || {};
+  const fields = [displayName, carMake, carModel, carColor, carPlate];
+  if (fields.some((value, index) => typeof value !== 'string' || value.length > [100,80,80,50,20][index]) ||
+      (carPhotoUrl !== null && carPhotoUrl !== undefined &&
+       (typeof carPhotoUrl !== 'string' || carPhotoUrl.length > 1000 || !/^https:\/\//i.test(carPhotoUrl)))) {
+    return bad(res, 400, 'INVALID_DRIVER_PROFILE');
+  }
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('UPDATE users SET display_name=$2,updated_at=now() WHERE id=$1', [req.user.id, displayName.trim()]);
+    const { rows } = await client.query(
+      `INSERT INTO driver_profiles(user_id,car_make,car_model,car_color,car_plate,car_photo_url)
+       VALUES ($1,$2,$3,$4,$5,$6)
+       ON CONFLICT(user_id) DO UPDATE SET car_make=EXCLUDED.car_make,
+         car_model=EXCLUDED.car_model,car_color=EXCLUDED.car_color,
+         car_plate=EXCLUDED.car_plate,car_photo_url=EXCLUDED.car_photo_url,updated_at=now()
+       RETURNING car_make AS "carMake",car_model AS "carModel",
+         car_color AS "carColor",car_plate AS "carPlate",car_photo_url AS "carPhotoUrl"`,
+      [req.user.id, carMake.trim(), carModel.trim(), carColor.trim(), carPlate.trim(), carPhotoUrl || null]
+    );
+    await client.query('COMMIT');
+    res.json({ displayName: displayName.trim(), ...rows[0] });
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally { client.release(); }
+}));
+
 app.get('/v1/driver/offers', auth, requireRole('DRIVER'), asyncRoute(async (req, res) => {
   const { rows } = await pool.query(
     `SELECT o.id AS offer_id,o.expires_at,r.*
