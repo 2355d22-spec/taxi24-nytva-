@@ -11,9 +11,13 @@ Node.js 20 + Express + PostgreSQL service. This is the first server implementati
 
 The database container applies SQL files from `db/migrations` only when its data volume is first initialized. Back up data before changing or re-running migrations.
 
-## Authentication integration is required
+## SMS authentication setup
 
-The API validates HS256 access tokens with issuer `taxi247-nytva`. Expected claims: `sub` (user UUID), `role` (`PASSENGER`, `DRIVER`, or `ADMIN`), `iss` (`taxi247-nytva`). There is deliberately no hard-coded OTP or development login. Both OTP endpoints return `503 SMS_PROVIDER_NOT_CONFIGURED` until a real SMS provider, verification storage, rate limits, and account provisioning are configured. Never put a signing secret in either Android APK.
+The API uses SMS.RU `sms/send`. Configure `SMS_RU_API_ID` on the server (and `SMS_RU_SENDER` only if the sender name is approved). Apply `db/migrations/002_sms_auth.sql` after the initial schema. Set a separate random `OTP_PEPPER` where possible. The server normalizes Russian numbers to E.164, expires codes after 5 minutes, limits resend to once per 60 seconds and attempts to five, hashes codes, and issues a 30-day JWT after verification. New passenger accounts are created on first successful verification; driver accounts must be pre-created by an administrator. SMS delivery costs are charged by SMS.RU. Never commit credentials.
+
+## Authentication integration
+
+The API validates HS256 access tokens with issuer `taxi247-nytva`. Expected claims: `sub` (user UUID), `role` (`PASSENGER`, `DRIVER`, or `ADMIN`), `iss` (`taxi247-nytva`). There is deliberately no hard-coded OTP or development login. OTP login is implemented but requires SMS.RU credentials and the `002_sms_auth.sql` migration to be applied in the deployed database. Never put a signing secret in either Android APK.
 
 ## Implemented in this increment
 
@@ -31,4 +35,4 @@ The API validates HS256 access tokens with issuer `taxi247-nytva`. Expected clai
 
 ## Not implemented yet
 
-SMS OTP delivery and token issuance, driver/admin account onboarding, admin dashboard and automated moderation workflows, push notifications, and deployment/monitoring/backups. Do not use for real passenger bookings or money collection until these are completed and security-reviewed.
+Driver/admin account onboarding, admin dashboard and automated moderation workflows, push notifications, and deployment/monitoring/backups. Do not use for real passenger bookings or money collection until these are completed and security-reviewed.
