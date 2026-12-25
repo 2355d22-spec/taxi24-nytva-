@@ -252,6 +252,26 @@ paths:
       responses:
         '201': { description: Message created }
         '403': { description: Caller is not a participant in this ride }
+  /admin/passenger-penalties:
+    post:
+      summary: Apply a rating and/or temporary ordering restriction to a passenger after a cancelled order
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [passengerId, orderId, reason, ratingDelta]
+              properties:
+                passengerId: { type: string, format: uuid }
+                orderId: { type: string, format: uuid }
+                reason: { type: string, minLength: 1, maxLength: 1000 }
+                ratingDelta: { type: number, minimum: -1, maximum: 0 }
+                restrictionUntil: { type: string, format: date-time, nullable: true }
+      responses:
+        '201': { description: Penalty recorded and passenger rating updated }
+        '403': { description: Caller is not an administrator }
+        '409': { description: Penalties can only be applied to a cancelled order belonging to the passenger }
   /driver/chats:
     get:
       summary: List driver chats and ensure membership in the shared driver room
