@@ -5,6 +5,7 @@ import cors from 'cors';
 import rateLimit from 'express-rate-limit';
 import jwt from 'jsonwebtoken';
 import pg from 'pg';
+import { createHmac, randomInt } from 'node:crypto';
 
 const { Pool } = pg;
 const app = express();
@@ -86,9 +87,121 @@ app.get('/health', asyncRoute(async (_req, res) => {
   res.json({ status: 'ok', database: 'connected' });
 }));
 
-// SMS delivery and account provisioning must be connected before enabling real login.
-app.post('/v1/auth/otp/request', (_req, res) => bad(res, 503, 'SMS_PROVIDER_NOT_CONFIGURED'));
-app.post('/v1/auth/otp/verify', (_req, res) => bad(res, 503, 'SMS_PROVIDER_NOT_CONFIGURED'));
+// SMS.RU-backed one-time-password authentication. Provider credentials stay server-side.
+const otpPepper = process.env.OTP_PEPPER || jwtSecret;
+const smsApiId = process.env.SMS_RU_API_ID || '';
+const smsSender = process.env.SMS_RU_SENDER || '';
+const normalizePhone = value => {
+  const raw = String(value || '').trim();
+  const digits = raw.replace(/[^0-9]/g, '');
+  if (/^8[0-9]{10}$/.test(digits)) return '+7' + digits.slice(1);
+  if (/^7[0-9]{10}$/.test(digits)) return '+' + digits;
+  if (/^9[0-9]{9}$/.test(digits)) return '+7' + digits;
+  return null;
+};
+const otpDigest = (phone, code) => createHmac('sha256', otpPepper).update(phone + ':' + code).digest('hex');
+async function sendSmsRu(phone, message) {
+  if (!smsApiId) throw new Error('SMS_PROVIDER_NOT_CONFIGURED');
+  const form = new URLSearchParams({ api_id: smsApiId, to: phone.replace('+', ''), msg: message, json: '1' });
+  if (smsSender) form.set('from', smsSender);
+  const response = await fetch('https://sms.ru/sms/send', {
+    method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: form, signal: AbortSignal.timeout(12000)
+  });
+  if (!response.ok) throw new Error('SMS_PROVIDER_UNAVAILABLE');
+  const data = await response.json();
+  const recipient = data?.sms?.[phone.replace('+', '')];
+  if (data?.status !== 'OK' || recipient?.status !== 'OK') {
+    console.error('SMS.RU rejected OTP delivery', { status: data?.status, status_code: data?.status_code, recipient_code: recipient?.status_code });
+    throw new Error('SMS_DELIVERY_FAILED');
+  }
+}
+app.post('/v1/auth/otp/request', asyncRoute(async (req, res) => {
+  const phone = normalizePhone(req.body?.phone);
+  const role = req.body?.role;
+  if (!phone || !['PASSENGER', 'DRIVER'].includes(role)) return bad(res, 400, 'INVALID_PHONE_OR_ROLE');
+  if (!smsApiId) return bad(res, 503, 'SMS_PROVIDER_NOT_CONFIGURED');
+  const existing = await pool.query('SELECT id,role,is_blocked FROM users WHERE phone_e164=$1', [phone]);
+  if (existing.rows[0]?.is_blocked) return bad(res, 403, 'ACCOUNT_BLOCKED');
+  if (existing.rows[0] && existing.rows[0].role !== role) return bad(res, 403, 'ACCOUNT_ROLE_MISMATCH');
+  if (!existing.rows[0] && role === 'DRIVER') return bad(res, 404, 'DRIVER_NOT_REGISTERED');
+  const recent = await pool.query(
+    'SELECT created_at FROM auth_otp_challenges WHERE phone_e164=$1 ORDER BY created_at DESC LIMIT 1', [phone]
+  );
+  if (recent.rows[0] && Date.now() - new Date(recent.rows[0].created_at).getTime() < 60000) {
+    return bad(res, 429, 'OTP_RESEND_TOO_SOON');
+  }
+  const code = String(randomInt(100000, 1000000));
+  const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('UPDATE auth_otp_challenges SET consumed_at=COALESCE(consumed_at,now()) WHERE phone_e164=$1 AND consumed_at IS NULL', [phone]);
+    await client.query(
+      'INSERT INTO auth_otp_challenges(phone_e164,code_hash,expires_at) VALUES($1,$2,$3)',
+      [phone, otpDigest(phone, code), expiresAt]
+    );
+    await client.query('COMMIT');
+  } catch (error) { await client.query('ROLLBACK'); throw error; }
+  finally { client.release(); }
+  try {
+    await sendSmsRu(phone, 'Код входа в Такси 24/7 Нытва: ' + code + '. Действует 5 минут. Никому не сообщайте код.');
+  } catch (error) {
+    await pool.query('UPDATE auth_otp_challenges SET consumed_at=now() WHERE phone_e164=$1 AND consumed_at IS NULL', [phone]);
+    if (error.message === 'SMS_PROVIDER_NOT_CONFIGURED') return bad(res, 503, error.message);
+    console.error('OTP SMS send failed:', error.message);
+    return bad(res, 502, error.message === 'SMS_DELIVERY_FAILED' ? 'SMS_DELIVERY_FAILED' : 'SMS_PROVIDER_UNAVAILABLE');
+  }
+  res.json({ ok: true, expiresInSeconds: 300, resendAfterSeconds: 60 });
+}));
+app.post('/v1/auth/otp/verify', asyncRoute(async (req, res) => {
+  const phone = normalizePhone(req.body?.phone);
+  const role = req.body?.role;
+  const code = String(req.body?.code || '').trim();
+  if (!phone || !['PASSENGER', 'DRIVER'].includes(role) || !/^\\d{6}$/.test(code)) {
+    return bad(res, 400, 'INVALID_OTP_INPUT');
+  }
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const challengeResult = await client.query(
+      'SELECT * FROM auth_otp_challenges WHERE phone_e164=$1 AND consumed_at IS NULL ORDER BY created_at DESC LIMIT 1 FOR UPDATE',
+      [phone]
+    );
+    const challenge = challengeResult.rows[0];
+    if (!challenge || new Date(challenge.expires_at) <= new Date()) {
+      await client.query('ROLLBACK'); return bad(res, 400, 'OTP_EXPIRED_OR_NOT_FOUND');
+    }
+    if (challenge.attempts >= 5) {
+      await client.query('UPDATE auth_otp_challenges SET consumed_at=now() WHERE id=$1', [challenge.id]);
+      await client.query('COMMIT'); return bad(res, 429, 'OTP_ATTEMPTS_EXCEEDED');
+    }
+    if (otpDigest(phone, code) !== challenge.code_hash) {
+      await client.query('UPDATE auth_otp_challenges SET attempts=attempts+1 WHERE id=$1', [challenge.id]);
+      await client.query('COMMIT'); return bad(res, 400, 'OTP_INVALID');
+    }
+    await client.query('UPDATE auth_otp_challenges SET consumed_at=now() WHERE id=$1', [challenge.id]);
+    let userResult = await client.query('SELECT id,role,is_blocked FROM users WHERE phone_e164=$1 FOR UPDATE', [phone]);
+    let user = userResult.rows[0];
+    if (user?.is_blocked) { await client.query('COMMIT'); return bad(res, 403, 'ACCOUNT_BLOCKED'); }
+    if (user && user.role !== role) { await client.query('COMMIT'); return bad(res, 403, 'ACCOUNT_ROLE_MISMATCH'); }
+    if (!user && role === 'DRIVER') { await client.query('COMMIT'); return bad(res, 404, 'DRIVER_NOT_REGISTERED'); }
+    if (!user) {
+      userResult = await client.query(
+        "INSERT INTO users(phone_e164,role) VALUES($1,'PASSENGER') RETURNING id,role,is_blocked", [phone]
+      );
+      user = userResult.rows[0];
+    }
+    await client.query('COMMIT');
+    const token = jwt.sign({ sub: user.id, role: user.role }, jwtSecret, {
+      algorithm: 'HS256', issuer: 'taxi247-nytva', expiresIn: '30d'
+    });
+    res.json({ token, tokenType: 'Bearer', expiresInSeconds: 2592000,
+      user: { id: user.id, phone, role: user.role } });
+  } catch (error) {
+    await client.query('ROLLBACK'); throw error;
+  } finally { client.release(); }
+}));
 
 app.get('/v1/me', auth, asyncRoute(async (req, res) => {
   const { rows } = await pool.query(
