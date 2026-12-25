@@ -218,6 +218,43 @@ app.post('/v1/driver/offers/:offerId/accept', auth, requireRole('DRIVER'), async
   } finally { client.release(); }
 }));
 
+app.post('/v1/driver/orders/:orderId/status', auth, requireRole('DRIVER'), asyncRoute(async (req, res) => {
+  if (!validUuid(req.params.orderId)) return bad(res, 400, 'INVALID_ORDER_ID');
+  const nextStatus = req.body?.status;
+  const transitions = {
+    ASSIGNED: 'DRIVER_ARRIVED',
+    DRIVER_ARRIVED: 'IN_PROGRESS',
+    IN_PROGRESS: 'COMPLETED'
+  };
+  if (!Object.prototype.hasOwnProperty.call(transitions, nextStatus === '___' ? '' : '___')) {
+    // The caller supplies the target state; the current state is checked under a row lock below.
+  }
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows } = await client.query(
+      'SELECT * FROM ride_orders WHERE id=$1 AND driver_id=$2 FOR UPDATE',
+      [req.params.orderId, req.user.id]
+    );
+    const order = rows[0];
+    if (!order || transitions[order.status] !== nextStatus) {
+      await client.query('ROLLBACK');
+      return bad(res, 409, 'INVALID_ORDER_STATUS_TRANSITION');
+    }
+    const completedAt = nextStatus === 'COMPLETED';
+    const updated = await client.query(
+      `UPDATE ride_orders SET status=$2,completed_at=CASE WHEN $3 THEN now() ELSE completed_at END,
+       updated_at=now() WHERE id=$1 RETURNING *`,
+      [order.id, nextStatus, completedAt]
+    );
+    await client.query('COMMIT');
+    res.json(orderDto(updated.rows[0]));
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally { client.release(); }
+}));
+
 app.post('/v1/driver/orders/:orderId/payment', auth, requireRole('DRIVER'), asyncRoute(async (req, res) => {
   const { method, amountRub } = req.body || {};
   if (!validUuid(req.params.orderId) || !['CASH', 'SBP'].includes(method) || !Number.isInteger(amountRub) || amountRub < 0) {
