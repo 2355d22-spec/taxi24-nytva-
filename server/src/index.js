@@ -226,9 +226,6 @@ app.post('/v1/driver/orders/:orderId/status', auth, requireRole('DRIVER'), async
     DRIVER_ARRIVED: 'IN_PROGRESS',
     IN_PROGRESS: 'COMPLETED'
   };
-  if (!Object.prototype.hasOwnProperty.call(transitions, nextStatus === '___' ? '' : '___')) {
-    // The caller supplies the target state; the current state is checked under a row lock below.
-  }
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
