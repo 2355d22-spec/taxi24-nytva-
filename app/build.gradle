@@ -1,0 +1,12 @@
+plugins { id 'com.android.application' }
+android {
+ namespace 'ru.taxi247.nytva'
+ compileSdk 35
+ defaultConfig { minSdk 23; targetSdk 35; versionCode 1; versionName '0.1.0' }
+ flavorDimensions += 'role'
+ productFlavors {
+  passenger { dimension 'role'; applicationId 'ru.taxi247.nytva.passenger'; resValue 'string', 'app_name', 'Такси 24/7 — Пассажир'; buildConfigField 'String', 'APP_ROLE', '"PASSENGER"' }
+  driver { dimension 'role'; applicationId 'ru.taxi247.nytva.driver'; resValue 'string', 'app_name', 'Такси 24/7 — Водитель'; buildConfigField 'String', 'APP_ROLE', '"DRIVER"' }
+ }
+ buildFeatures { buildConfig true }
+}
