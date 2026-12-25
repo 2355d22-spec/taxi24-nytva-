@@ -131,6 +131,11 @@ app.post('/v1/auth/otp/request', asyncRoute(async (req, res) => {
   if (recent.rows[0] && Date.now() - new Date(recent.rows[0].created_at).getTime() < 60000) {
     return bad(res, 429, 'OTP_RESEND_TOO_SOON');
   }
+  const hourly = await pool.query(
+    "SELECT count(*)::int AS count FROM auth_otp_challenges WHERE phone_e164=$1 AND created_at > now() - interval '1 hour'",
+    [phone]
+  );
+  if (hourly.rows[0].count >= 5) return bad(res, 429, 'OTP_HOURLY_LIMIT');
   const code = String(randomInt(100000, 1000000));
   const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
   const client = await pool.connect();
