@@ -26,7 +26,7 @@ app.use(helmet());
 app.use(cors({
   origin(origin, callback) {
     const allowed = (process.env.CORS_ORIGINS || '').split(',').map(x => x.trim()).filter(Boolean);
-    if (!origin || allowed.length === 0 || allowed.includes(origin)) return callback(null, true);
+    if (!origin || allowed.includes(origin)) return callback(null, true);
     return callback(new Error('Origin is not allowed'));
   }
 }));
@@ -263,7 +263,7 @@ app.post('/v1/driver/orders/:orderId/payment', auth, requireRole('DRIVER'), asyn
     const { rows } = await client.query('SELECT * FROM ride_orders WHERE id=$1 AND driver_id=$2 FOR UPDATE', [req.params.orderId, req.user.id]);
     const order = rows[0];
     if (!order || !['IN_PROGRESS', 'COMPLETED'].includes(order.status) || order.payment_method !== method ||
-        (order.price_rub !== null && order.price_rub !== amountRub)) {
+        (order.price_rub === null || order.price_rub !== amountRub)) {
       await client.query('ROLLBACK');
       return bad(res, 409, 'PAYMENT_DOES_NOT_MATCH_ORDER');
     }
