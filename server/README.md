@@ -27,7 +27,8 @@ The API validates HS256 access tokens with issuer `taxi247-nytva`. Expected clai
 - Driver payment confirmation and date-range earnings statistics.
 - Participant-restricted passenger/driver order messages.
 - Driver shared group chat and private one-to-one chats, with server-side membership checks and duplicate direct-room prevention.
+- Admin penalty endpoint for cancelled passenger orders: rating adjustment and optional temporary restriction; active restrictions are enforced when creating new orders.
 
 ## Not implemented yet
 
-SMS OTP delivery and token issuance, driver/admin account onboarding, admin dashboard and moderation/penalty workflows, push notifications, and deployment/monitoring/backups. Do not use for real passenger bookings or money collection until these are completed and security-reviewed.
+SMS OTP delivery and token issuance, driver/admin account onboarding, admin dashboard and automated moderation workflows, push notifications, and deployment/monitoring/backups. Do not use for real passenger bookings or money collection until these are completed and security-reviewed.
