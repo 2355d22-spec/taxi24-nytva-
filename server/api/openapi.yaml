@@ -252,6 +252,57 @@ paths:
       responses:
         '201': { description: Message created }
         '403': { description: Caller is not a participant in this ride }
+  /driver/chats:
+    get:
+      summary: List driver chats and ensure membership in the shared driver room
+      responses:
+        '200':
+          description: Chat rooms available to this driver
+  /driver/chats/direct:
+    post:
+      summary: Open or create a private chat with another driver
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [driverId]
+              properties:
+                driverId: { type: string, format: uuid }
+      responses:
+        '201': { description: Direct chat room created or reused }
+        '404': { description: Target driver not found }
+  /driver/chats/{roomId}/messages:
+    get:
+      summary: Read messages in a driver chat the caller belongs to
+      parameters:
+        - name: roomId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Up to 200 recent messages in chronological order }
+        '404': { description: Chat not found or caller is not a member }
+    post:
+      summary: Send a message to a driver chat the caller belongs to
+      parameters:
+        - name: roomId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [body]
+              properties:
+                body: { type: string, minLength: 1, maxLength: 4000 }
+      responses:
+        '201': { description: Message sent }
+        '404': { description: Chat not found or caller is not a member }
   /driver/me/statistics:
     get:
       summary: Driver earnings summary
