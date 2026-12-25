@@ -37,17 +37,30 @@ const asyncRoute = fn => (req, res, next) => Promise.resolve(fn(req, res, next))
 const bad = (res, status, error) => res.status(status).json({ error });
 const validUuid = value => /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(value || ''));
 
-function auth(req, res, next) {
+async function auth(req, res, next) {
   const header = req.headers.authorization || '';
   const token = header.startsWith('Bearer ') ? header.slice(7) : '';
   if (!token) return bad(res, 401, 'AUTH_REQUIRED');
   try {
     const claims = jwt.verify(token, jwtSecret, { algorithms: ['HS256'], issuer: 'taxi247-nytva' });
-    if (!claims.sub || !['PASSENGER', 'DRIVER', 'ADMIN'].includes(claims.role)) return bad(res, 401, 'INVALID_TOKEN');
-    req.user = { id: claims.sub, role: claims.role };
-    next();
-  } catch {
-    return bad(res, 401, 'INVALID_TOKEN');
+    if (!validUuid(claims.sub) || !['PASSENGER', 'DRIVER', 'ADMIN'].includes(claims.role)) {
+      return bad(res, 401, 'INVALID_TOKEN');
+    }
+    // Treat the database as the source of truth: a stale JWT must not preserve
+    // a role after it changes, and blocked accounts must lose API access.
+    const { rows } = await pool.query(
+      'SELECT role,is_blocked FROM users WHERE id=$1',
+      [claims.sub]
+    );
+    if (!rows[0]) return bad(res, 401, 'ACCOUNT_NOT_FOUND');
+    if (rows[0].is_blocked) return bad(res, 403, 'ACCOUNT_BLOCKED');
+    if (rows[0].role !== claims.role) return bad(res, 401, 'TOKEN_ROLE_MISMATCH');
+    req.user = { id: claims.sub, role: rows[0].role };
+    return next();
+  } catch (error) {
+    if (error?.name === 'JsonWebTokenError' || error?.name === 'TokenExpiredError' ||
+        error?.name === 'NotBeforeError') return bad(res, 401, 'INVALID_TOKEN');
+    return next(error);
   }
 }
 const requireRole = (...roles) => (req, res, next) =>
