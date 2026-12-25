@@ -99,6 +99,57 @@ app.get('/v1/me', auth, asyncRoute(async (req, res) => {
   res.json({ id: rows[0].id, phone: rows[0].phone_e164, displayName: rows[0].display_name, role: rows[0].role, rating: Number(rows[0].rating) });
 }));
 
+app.post('/v1/admin/passenger-penalties', auth, requireRole('ADMIN'), asyncRoute(async (req, res) => {
+  const { passengerId, orderId, reason, ratingDelta, restrictionUntil } = req.body || {};
+  if (!validUuid(passengerId) || !validUuid(orderId) ||
+      typeof reason !== 'string' || !reason.trim() || reason.trim().length > 1000 ||
+      typeof ratingDelta !== 'number' || !Number.isFinite(ratingDelta) ||
+      ratingDelta > 0 || ratingDelta < -1 ||
+      (restrictionUntil !== null && restrictionUntil !== undefined &&
+       (typeof restrictionUntil !== 'string' || Number.isNaN(Date.parse(restrictionUntil)) ||
+        Date.parse(restrictionUntil) <= Date.now()))) {
+    return bad(res, 400, 'INVALID_PENALTY');
+  }
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const order = await client.query(
+      "SELECT id FROM ride_orders WHERE id=$1 AND passenger_id=$2 AND status='CANCELLED' FOR UPDATE",
+      [orderId, passengerId]
+    );
+    if (!order.rows[0]) {
+      await client.query('ROLLBACK');
+      return bad(res, 409, 'PENALTY_REQUIRES_CANCELLED_PASSENGER_ORDER');
+    }
+    const passenger = await client.query(
+      "SELECT id FROM users WHERE id=$1 AND role='PASSENGER' AND is_blocked=false FOR UPDATE",
+      [passengerId]
+    );
+    if (!passenger.rows[0]) {
+      await client.query('ROLLBACK');
+      return bad(res, 404, 'PASSENGER_NOT_FOUND');
+    }
+    const inserted = await client.query(
+      `INSERT INTO passenger_penalties(passenger_id,order_id,reason,rating_delta,restriction_until)
+       VALUES ($1,$2,$3,$4,$5)
+       RETURNING id,passenger_id AS "passengerId",order_id AS "orderId",
+         reason,rating_delta AS "ratingDelta",restriction_until AS "restrictionUntil",created_at AS "createdAt"`,
+      [passengerId, orderId, reason.trim(), ratingDelta, restrictionUntil || null]
+    );
+    if (ratingDelta !== 0) {
+      await client.query(
+        'UPDATE users SET rating=GREATEST(0,LEAST(5,rating+$2)),updated_at=now() WHERE id=$1',
+        [passengerId, ratingDelta]
+      );
+    }
+    await client.query('COMMIT');
+    res.status(201).json(inserted.rows[0]);
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally { client.release(); }
+}));
+
 app.post('/v1/orders', auth, requireRole('PASSENGER'), asyncRoute(async (req, res) => {
   const { pickupAddress, destinationAddress, timing, scheduledFor, paymentMethod } = req.body || {};
   if (typeof pickupAddress !== 'string' || pickupAddress.trim().length < 3 || pickupAddress.length > 500 ||
@@ -106,6 +157,11 @@ app.post('/v1/orders', auth, requireRole('PASSENGER'), asyncRoute(async (req, re
       !['NOW', 'PREORDER'].includes(timing) || !['CASH', 'SBP'].includes(paymentMethod)) {
     return bad(res, 400, 'INVALID_ORDER');
   }
+  const activeRestriction = await pool.query(
+    'SELECT 1 FROM passenger_penalties WHERE passenger_id=$1 AND restriction_until>now() LIMIT 1',
+    [req.user.id]
+  );
+  if (activeRestriction.rows[0]) return bad(res, 403, 'PASSENGER_ORDERING_RESTRICTED');
   let schedule = null;
   if (timing === 'PREORDER') {
     schedule = new Date(scheduledFor);
